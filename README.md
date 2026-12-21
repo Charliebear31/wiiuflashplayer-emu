@@ -12,6 +12,12 @@ This fork adds what the Jackbox Party Starter needs to run on the Wii U: interne
 
 Other Jackbox Party Packs built the same way (such as Party Pack 7) might work with the same changes, but they're untested. Standalone games such as Drawful 2 don't work. EDIT: Drawful 2 works but painfully slow.
 
+### The easy way: the Jackbox patcher
+
+The **[Jackbox patcher](https://github.com/Cheeseburgerburger123/jackboxpartyport/tree/jackbox/patcher)** does steps 1 to 3 for you, on a Mac (Windows isn't set up yet). Point it at your copy of the game and your Wii U's SD card. It converts the sounds and videos, patches the loader and configs, puts the right Flashplayer Emu build on the card, and can make it start the game straight away. Its [README](https://github.com/Cheeseburgerburger123/jackboxpartyport/blob/jackbox/patcher/README.md) says how to get it running. It includes no game files: it only reads your own copy.
+
+The steps below are what it does, if you'd rather do them by hand.
+
 ### 1. Download the right build
 
 The download on the Releases page is the original Flashplayer Emu, **without** the internet support. Use a build of this fork's `jackbox` branch instead:
