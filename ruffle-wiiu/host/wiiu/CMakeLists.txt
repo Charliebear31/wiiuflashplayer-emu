@@ -14,7 +14,19 @@ file(GLOB GEN_SOURCES ${GEN}/flashplayer_*.c)
 # of -O1's size is wasm2c's load/store helpers inlined into every memory access.
 # (Since wasm memory accesses lost their bounds checks and are inlined (RW_UNCHECKED_MEMORY), .text is
 # ~19 MB; plain -O1 and -O2 measured no faster in Cemu, so the console-tested -O1 -fno-inline stays.)
-set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1;-fno-inline;-w")
+# RW_FAST (build-wiiu.ps1 -Fast): the interpreter fully optimised, past 32 MB of code. That needs the linker
+# script of tools/wiiu-ld.ps1, and Aroma allows 64 MiB. Untested on a console until a run says otherwise.
+option(RW_FAST "Optimise the generated code with inlining" OFF)
+set(RW_APP_NAME "Flashplayer Emu")
+if(RW_FAST)
+    set(RW_APP_NAME "Flashplayer Emu Fast") # (so both can sit on the console side by side)
+    # -ffp-contract=off: -O2 fused 10k multiply-adds, which round differently from wasm (games played out differently).
+    set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-fno-strict-aliasing;-ffp-contract=off;-w")
+    string(REPLACE "-specs=${WUT_ROOT}/share/wut.specs" "-specs=${CMAKE_BINARY_DIR}/rw.specs"
+        CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
+else()
+    set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1;-fno-inline;-w")
+endif()
 
 add_executable(flashplayeremu
     ${GEN_SOURCES}
@@ -69,8 +81,8 @@ wut_create_rpx(flashplayeremu)
 # its own track from content/music (main_wiiu.c THEME_MUSIC); there is no custom music.
 wut_create_wuhb(flashplayeremu
     CONTENT "${CMAKE_CURRENT_LIST_DIR}/content"
-    NAME "Flashplayer Emu"
-    SHORTNAME "Flashplayer Emu"
+    NAME "${RW_APP_NAME}"
+    SHORTNAME "${RW_APP_NAME}"
     AUTHOR "Charliebear31 (engine: Ruffle)"
     # home menu icon and boot screens, drawn by tools/make-art.ps1 (no boot sound)
     ICON "${CMAKE_CURRENT_LIST_DIR}/meta/icon.png"

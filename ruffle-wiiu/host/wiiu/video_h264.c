@@ -36,10 +36,20 @@ static volatile Decoder* g_job;
 static volatile uint32_t g_job_len;
 static volatile int g_job_error, g_job_busy, g_decoder_stuck;
 
+static volatile int g_worker_quit;
+
+// Ends the decode thread before the app closes. (A decoder that never came back can't be waited for.)
+void gfx_h264_stop(void) {
+    if (!g_worker_started || g_decoder_stuck) return;
+    g_worker_quit = 1;
+    OSJoinThread(&g_worker, NULL);
+    g_worker_started = 0;
+}
+
 static int worker_main(int argc, const char** argv) {
     (void)argc;
     (void)argv;
-    for (;;) {
+    while (!g_worker_quit) {
         Decoder* d = (Decoder*)g_job;
         if (!d) {
             OSSleepTicks(OSMicrosecondsToTicks(200));
@@ -59,7 +69,7 @@ static H264Error run_decode(Decoder* d, uint32_t len) {
     if (g_decoder_stuck) return H264_ERROR_GENERIC;
     if (!g_worker_started) {
         if (!OSCreateThread(&g_worker, worker_main, 0, NULL, g_worker_stack + sizeof(g_worker_stack), sizeof(g_worker_stack), 15,
-                            OS_THREAD_ATTRIB_AFFINITY_CPU2 | OS_THREAD_ATTRIB_DETACHED))
+                            OS_THREAD_ATTRIB_AFFINITY_CPU2))
             return H264_ERROR_GENERIC;
         OSResumeThread(&g_worker);
         g_worker_started = 1;

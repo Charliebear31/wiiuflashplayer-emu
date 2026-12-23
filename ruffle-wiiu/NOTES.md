@@ -283,6 +283,29 @@ Route: Ruffle (Rust) -> `wasm32-wasip1` -> **wasm2c** -> C -> devkitPPC/wut. Sam
   bidi, no embeddings; the line keeps a logical->visual map for atoms). Liberation Sans draws Hebrew (checked in Cemu); Arabic has
   no joining forms (no shaper). TextLine::filter_clip_event accepts mouse events, as EditText does, or none arrive. Not done: per-span rotation (lineRotation
   turns the whole line and works), tab alignments other than start.
+- 2026-12-22: working copy is now pvz-wiiu-port\flashplayer (a clone; buildtools is a junction, and
+  sa/tools/as-crfix/bin/as.exe must be built from as_crfix.cpp with clang++ or the compiler silently skips it).
+- Speed (same day, console unmeasured): GPU filters clear only the margin around a scratch area instead of all of it,
+  copy a whole picture with its margin in one pass, and glows/bevels blur straight from the saved copy: a one-pass
+  glow went from 9 near-full-area passes to 4. Super Mario 63's slow stretches without heavy logic are filter-bound.
+  build-wiiu.ps1 -Fast (CMake RW_FAST) compiles the generated code with -O2 and inlining, past 32 MB, with
+  tools/wiiu-ld.ps1's linker script; -Os once miscompiled it on the console only, so it needs a console run.
+  It must keep -ffp-contract=off: without it -O2 fused 10,480 multiply-adds (the -O1 build has none) and Zuma and
+  Moto X3M played out differently. With it (21 MB of code): Zuma and the four filter tests match v1.2 pixel for pixel,
+  Moto differs by a wheel angle. Cemu tests: compare against v1.2 with a control run (SM63 differs from itself);
+  a private Cemu copy (buildtools\cemu\Cemu_fp) works, Cemu_2.6_b / _c did not run the app.
+- Speed, AS1/2 (2026-12-22, Cemu profile of Super Mario 63's first level: autotest `profile`, addresses are byte-swapped
+  pc, map with nm on the ELF, not addr2line): ruffle/wiiu/src/alloc.rs keeps small blocks on per-size lists in front of
+  dlmalloc (malloc/free 15% -> 4%); AVM1 PropertyMap hashes with one 32-bit multiply per character; one-byte actions
+  decode on a direct path. Logic per frame 23.2 -> 21.5 ms in Cemu. Left: property lookups ~19% (get_index_of: hash,
+  probe, compare; a cached string hash would be the next step), GC ~13%.
+  Reaching the level by script needs a `move` before each menu `click`, and File D/A then Create (954 225).
+  Second round: DisplayObject::path() without format! (it ran on every clip value), MovieClipPath no longer splits
+  into per-part strings until a lookup misses its cache, variable-path separator search is direct, checked_add_u64
+  forced inline (gen.ps1). Logic 21.5 -> 18.7 ms (23.2 before both rounds); Moto and Zuma match v1.2 exactly.
+- HOME menu loading for ever with a game running (reported): the app left the watchdog, the slow-spots alarm (set up
+  by the first game), the decode and compile threads running at exit, and freed the whole game first. All are stopped
+  now (stop_background) and the teardown is skipped when closing. Cemu has no HOME menu: unverified until a console run.
 - Wii Remote typing on the system keyboard (kbd.cpp feeds pads_kpad(0..3) to nn::swkbd::Calc) confirmed working on a
   console (2026-11-02).
 - engine/shaping.rs (2026-11-02): before a line's EditText gets its text, Arabic letters become their joined presentation

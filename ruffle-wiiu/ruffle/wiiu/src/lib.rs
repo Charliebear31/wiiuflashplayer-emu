@@ -1,6 +1,7 @@
 //! Ruffle for the Wii U: built for wasm32-wasip1, translated to C by wasm2c, linked with a C host.
 //! The host drives everything through the `rw_*` exports; see `host.rs` for what it must provide.
 
+mod alloc;
 mod audio;
 mod context3d;
 mod filters;

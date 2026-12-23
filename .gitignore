@@ -1,6 +1,8 @@
 target/
 build-pc/
 build-wiiu/
+build-wiiu-fast/
+sa/tools/as-crfix/bin/
 buildtools/
 ruffle-wiiu/gen/
 ruffle-wiiu/out/

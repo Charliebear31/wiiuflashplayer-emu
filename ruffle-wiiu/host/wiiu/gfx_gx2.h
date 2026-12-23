@@ -21,6 +21,10 @@ void gfx_gx2_panel_on(int slot, int on);
 void gfx_gx2_set_overlay(void (*draw)(int drc));
 // The system asked the app to exit: stop waiting on, reading from and drawing with the GPU.
 void gfx_gx2_gpu_lost(void);
+// Before the app closes: ends the Stage3D shader compile thread.
+void gfx_gx2_stop_compiler(void);
+// The same for the H.264 decode thread (video_h264.c).
+void gfx_h264_stop(void);
 // RGBA8, top row first.
 void gfx_gx2_read_screen(uint8_t* rgba);
 void gfx_gx2_read_screen_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* rgba);

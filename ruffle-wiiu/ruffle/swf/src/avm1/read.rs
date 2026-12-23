@@ -75,7 +75,16 @@ impl<'a> Reader<'a> {
         action
     }
 
+    #[inline(always)]
     fn read_opcode_and_length(&mut self) -> Result<(u8, usize)> {
+        // ruffle-wiiu: most actions are one byte, and this runs once for every one the game executes.
+        if let [opcode, rest @ ..] = self.input
+            && *opcode < 0x80
+        {
+            let opcode = *opcode;
+            self.input = rest;
+            return Ok((opcode, 0));
+        }
         let opcode = self.read_u8()?;
         let length = if opcode >= 0x80 {
             self.read_u16()?.into()

@@ -13,7 +13,7 @@ use crate::display_object::{
 };
 use crate::ecma_conversions::{f64_to_wrapping_i32, f64_to_wrapping_u32};
 use crate::loader::MovieLoaderVMData;
-use crate::string::{AvmString, HasStringContext, StringContext, SwfStrExt as _, WStr, WString};
+use crate::string::{AvmString, HasStringContext, StringContext, SwfStrExt as _, Units, WStr, WString};
 use crate::tag_utils::SwfSlice;
 use crate::vminterface::Instantiator;
 use crate::{avm_error, avm_warn};
@@ -173,6 +173,16 @@ impl<'a> ActivationIdentifier<'a> {
 
     pub fn depth(&self) -> u16 {
         self.depth
+    }
+}
+
+/// ruffle-wiiu: the right-most `.` or `:` of a variable path. Every variable a script reads goes through this, and
+/// the general pattern search showed in profiles.
+fn rfind_either(path: &WStr, separators: &[u8]) -> Option<usize> {
+    let (a, b) = (separators[0], separators[separators.len() - 1]);
+    match path.units() {
+        Units::Bytes(units) => units.iter().rposition(|&c| c == a || c == b),
+        Units::Wide(units) => units.iter().rposition(|&c| c == u16::from(a) || c == u16::from(b)),
     }
 }
 
@@ -2792,7 +2802,7 @@ impl<'a, 'gc> Activation<'a, 'gc> {
     ) -> Result<Option<(Object<'gc>, &'s WStr)>, Error<'gc>> {
         // Find the right-most : or . in the path.
         // If we have one, we must resolve as a target path.
-        if let Some(separator) = path.rfind(b":.".as_ref()) {
+        if let Some(separator) = rfind_either(&path, b":.") {
             // We have a . or :, so this is a path to an object plus a variable name.
             // We resolve it directly on the targeted object.
             let (path, var_name) = (&path[..separator], &path[separator + 1..]);
@@ -2850,7 +2860,7 @@ impl<'a, 'gc> Activation<'a, 'gc> {
 
         // Find the right-most : or . in the path.
         // If we have one, we must resolve as a target path.
-        if let Some(separator) = path.rfind(variable_separator) {
+        if let Some(separator) = rfind_either(&path, variable_separator) {
             // We have a . or :, so this is a path to an object plus a variable name.
             // We resolve it directly on the targeted object.
             let (path, var_name) = (&path[..separator], &path[separator + 1..]);
@@ -2937,7 +2947,7 @@ impl<'a, 'gc> Activation<'a, 'gc> {
 
         // Find the right-most : or . in the path.
         // If we have one, we must resolve as a target path.
-        let separator = path.rfind(b":.".as_ref());
+        let separator = rfind_either(&path, b":.");
 
         if let Some(sep) = separator {
             // We have a . or :, so this is a path to an object plus a variable name.

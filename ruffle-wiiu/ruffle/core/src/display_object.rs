@@ -9,7 +9,7 @@ use crate::avm2::{
 use crate::context::{RenderContext, UpdateContext};
 use crate::drawing::Drawing;
 use crate::prelude::*;
-use crate::string::{AvmString, WString};
+use crate::string::{AvmString, WStr, WString};
 use crate::tag_utils::SwfMovie;
 use crate::types::{Degrees, Percent};
 use crate::vminterface::Instantiator;
@@ -1895,7 +1895,24 @@ pub trait TDisplayObject<'gc>:
             }
             path
         } else {
-            WString::from_utf8_owned(format!("_level{}", self.depth()))
+            // ruffle-wiiu: without `format!`, which showed in profiles (games ask for clip paths all the time).
+            let depth = self.depth();
+            let mut path = WString::with_capacity(48, false); // (room for the names that follow)
+            path.push_str(WStr::from_units(b"_level"));
+            if depth < 0 {
+                path.push_byte(b'-');
+            }
+            let (mut digits, mut at, mut n) = ([0u8; 10], 10, depth.unsigned_abs());
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            path.push_str(WStr::from_units(&digits[at..]));
+            path
         }
     }
 

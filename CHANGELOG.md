@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.3
+
+Speed and exit fixes. These have been checked in the Cemu emulator, **not yet on a real Wii U**.
+
+Faster:
+
+- **Older (ActionScript 1 and 2) games**: looking up names, allocating memory, reading movie clip paths and decoding instructions all cost less. In Super Mario 63's first level, game logic takes about 19% less time per frame in Cemu.
+- **Glows, shadows, bevels and colour filters** draw with far fewer pixels per pass, with identical output.
+
+Fixed:
+
+- **HOME menu loading forever** with a game running: the app now stops its background threads and audio before closing, and no longer frees the whole game first.
+
+New:
+
+- **`flashplayeremu-fast.wuhb` (experimental)**: the same app with the game code compiled at full optimisation. It installs beside the normal one as "Flashplayer Emu Fast". If anything behaves oddly, use the normal one.
+
+## v1.2
 ## v1.2
 
 Fixes found with a real Wii U, which the emulator never showed:

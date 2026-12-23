@@ -13,9 +13,6 @@ pub struct MovieClipPath<'gc> {
     /// The level that this path starts from
     level: i32,
 
-    /// The elements of the path
-    path_segments: Box<[AvmString<'gc>]>,
-
     /// The unparsed, original path
     /// This wastes some memory, but saves having to re-build it when coercing to a string
     full_path: AvmString<'gc>,
@@ -26,11 +23,12 @@ impl<'gc> MovieClipPath<'gc> {
     fn new_from_path(mc: &Mutation<'gc>, path: WString) -> Self {
         let mut level = 0;
 
-        // Break up the path
-        let mut parts = path.as_wstr().split(b'.');
-
         // Parse out the level id, to support multi-file movies
-        if let Some(level_id) = parts
+        // (ruffle-wiiu: the other parts are only split out when a lookup needs them; splitting here made a string
+        // per part every time a script touched a clip)
+        if let Some(level_id) = path
+            .as_wstr()
+            .split(b'.')
             .next()
             .and_then(|root| root.strip_prefix(WStr::from_units(b"_level")))
             .and_then(|s| s.parse::<i32>().ok())
@@ -40,8 +38,6 @@ impl<'gc> MovieClipPath<'gc> {
 
         Self {
             level,
-            // Get the rest of the path
-            path_segments: parts.map(|s| AvmString::new(mc, s)).collect(),
             full_path: AvmString::new(mc, path),
         }
     }
@@ -162,7 +158,8 @@ impl<'gc> MovieClipReference<'gc> {
         let mut start = Some(activation.get_or_create_level(self.0.path.level));
 
         // Keep traversing to find the target DisplayObject
-        for part in self.0.path.path_segments.iter() {
+        let full_path = self.0.path.full_path;
+        for part in full_path.as_wstr().split(b'.').skip(1) {
             if let Some(s) = start
                 && let Some(con) = s.as_container()
             {

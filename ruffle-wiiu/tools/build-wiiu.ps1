@@ -1,7 +1,8 @@
 # Builds the Wii U app: Ruffle -> wasm2c C (gen.ps1), GLSL -> GX2 shaders (CafeGLSL), then devkitPPC + wut
 # -> ruffle-wiiu\build-wiiu\flashplayeremu.wuhb.
-# Usage: .\build-wiiu.ps1 [-Configure] [-Debug]
-param([switch]$Configure, [switch]$Debug)
+# Usage: .\build-wiiu.ps1 [-Configure] [-Debug] [-Fast]
+# -Fast: the interpreter fully optimised (CMakeLists.txt RW_FAST), into ruffle-wiiu\build-wiiu-fast.
+param([switch]$Configure, [switch]$Debug, [switch]$Fast)
 . "$PSScriptRoot\gen.ps1" -Debug:$Debug
 $root = Split-Path $RW
 
@@ -42,13 +43,15 @@ if (-not (Test-Path $fontH) -or ($fontSrc | Where-Object { (Get-Item $_).LastWri
 }
 
 function MsysPath($p) { "/" + ($p -replace '\\', '/').Substring(0, 1).ToLower() + ($p -replace '\\', '/').Substring(2) }
-$build = "$RW\build-wiiu"
+$build = if ($Fast) { "$RW\build-wiiu-fast" } else { "$RW\build-wiiu" }
 New-Item -ItemType Directory -Force $build | Out-Null
+if ($Fast) { & "$PSScriptRoot\wiiu-ld.ps1" -OutDir $build }
+$fastFlag = if ($Fast) { '-DRW_FAST=ON' } else { '' }
 $src = MsysPath "$RW\host\wiiu"
 $bld = MsysPath $build
 $cmd = "source /etc/profile.d/devkit-env.sh; "
 if ($Configure -or -not (Test-Path "$build\Makefile")) {
-    $cmd += "/opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake -S '$src' -B '$bld' -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release > '$bld/configure.log' 2>&1 || { tail -30 '$bld/configure.log'; exit 1; }; "
+    $cmd += "/opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake -S '$src' -B '$bld' -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release $fastFlag > '$bld/configure.log' 2>&1 || { tail -30 '$bld/configure.log'; exit 1; }; "
 }
 $cmd += "make -C '$bld' -k -j8 > '$bld/build.log' 2>&1"
 $env:MSYSTEM = 'MSYS'

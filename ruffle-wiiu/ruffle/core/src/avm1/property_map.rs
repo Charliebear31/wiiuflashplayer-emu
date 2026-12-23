@@ -4,13 +4,12 @@
 //! the insertion order of properties, which is necessary for accurate
 //! enumeration order.
 
-use crate::string::{AvmString, WStr, utils as string_utils};
-use fnv::FnvBuildHasher;
+use crate::string::{AvmString, Units, WStr, utils as string_utils};
 use gc_arena::Collect;
 use indexmap::{Equivalent, IndexMap};
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
-type FnvIndexMap<K, V> = IndexMap<K, V, FnvBuildHasher>;
+type FnvIndexMap<K, V> = IndexMap<K, V, BuildHasherDefault<PropertyHasher>>;
 
 /// A map from property names to values.
 #[derive(Default, Clone, Debug, Collect)]
@@ -196,7 +195,46 @@ impl Hash for PropertyName<'_> {
 }
 
 fn swf_hash_string_ignore_case<H: Hasher>(s: &WStr, state: &mut H) {
-    s.iter()
-        .for_each(|c| string_utils::swf_to_lowercase(c).hash(state));
-    state.write_u8(0xff);
+    // ruffle-wiiu: one 32-bit multiply per character. Feeding FNV's 64-bit state a character at a time made this
+    // the largest cost of AS1/2 games on the Wii U's 32-bit CPU.
+    const PRIME: u32 = 0x0100_0193;
+    let mut h: u32 = 0x811c_9dc5;
+    match s.units() {
+        Units::Bytes(bytes) => {
+            for &b in bytes {
+                let c = if b < 0x80 {
+                    u32::from(b.to_ascii_lowercase())
+                } else {
+                    u32::from(string_utils::swf_to_lowercase(b.into()))
+                };
+                h = (h ^ c).wrapping_mul(PRIME);
+            }
+        }
+        Units::Wide(units) => {
+            for &u in units {
+                h = (h ^ u32::from(string_utils::swf_to_lowercase(u))).wrapping_mul(PRIME);
+            }
+        }
+    }
+    state.write_u32(h);
+}
+
+/// ruffle-wiiu: spreads the one `u32` written above into the 64 bits the map wants, with one multiply.
+#[derive(Default, Clone, Copy)]
+struct PropertyHasher(u32);
+
+impl Hasher for PropertyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.0 = i;
+    }
+
+    fn finish(&self) -> u64 {
+        u64::from(self.0).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
 }

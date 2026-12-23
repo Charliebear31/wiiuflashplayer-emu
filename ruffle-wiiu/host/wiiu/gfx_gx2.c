@@ -920,7 +920,8 @@ static int compile_thread_main(int argc, const char** argv) {
         OSMessage m;
         OSReceiveMessage(&g_compile_queue, &m, OS_MESSAGE_FLAGS_BLOCKING);
         CompileJob* j = (CompileJob*)m.args[0];
-        int ok = compiled_shaders(j->vs, j->fs, &j->v, &j->p, j->msg, sizeof(j->msg));
+        if (!j) break; // gfx_gx2_stop_compiler
+        int ok =compiled_shaders(j->vs, j->fs, &j->v, &j->p, j->msg, sizeof(j->msg));
         __sync_synchronize(); // results before the flag
         j->done = ok ? 1 : -1;
         job_release(j);
@@ -928,15 +929,28 @@ static int compile_thread_main(int argc, const char** argv) {
     return 0;
 }
 
+static int g_compile_running;
+
+// Ends the compile thread before the app closes (after whatever it is still compiling).
+void gfx_gx2_stop_compiler(void) {
+    if (!g_compile_running) return;
+    OSMessage m;
+    memset(&m, 0, sizeof(m));
+    OSSendMessage(&g_compile_queue, &m, OS_MESSAGE_FLAGS_BLOCKING);
+    OSJoinThread(&g_compile_thread, NULL);
+    g_compile_running = 0;
+}
+
 static int start_compile_thread(void) {
     OSInitMessageQueue(&g_compile_queue, g_compile_msgs, 256);
     uint8_t* stack = (uint8_t*)MEMAllocFromDefaultHeapEx(COMPILE_STACK, 16);
     if (!stack) return 0;
     if (!OSCreateThread(&g_compile_thread, compile_thread_main, 0, NULL, stack + COMPILE_STACK, COMPILE_STACK, 20,
-                        OS_THREAD_ATTRIB_AFFINITY_CPU2 | OS_THREAD_ATTRIB_DETACHED))
+                        OS_THREAD_ATTRIB_AFFINITY_CPU2))
         return 0;
     OSSetThreadName(&g_compile_thread, "Stage3D shader compiler");
     OSResumeThread(&g_compile_thread);
+    g_compile_running = 1;
     return 1;
 }
 
@@ -1611,22 +1625,43 @@ static void filter_pass(Tex* dst, const GX2Texture* src, const GX2Texture* blurr
     end_target(dst);
 }
 
-// Makes the top-left w x h of a scratch texture, plus the margin later passes may read past it,
-// transparent (it holds the last filter's pixels). A pass over just that area: clearing the whole
-// texture for every pass, however small the filter, was the slowest part.
+// How far past the filtered area later passes may read (scratch textures hold the last filter's pixels).
 static uint32_t g_clear_margin;
 
-static void clear_scratch(Tex* t, const GX2Texture* any, uint32_t w, uint32_t h) {
+// The filtered area plus its margin, cut to the scratch texture.
+static void margin_area(const Tex* t, uint32_t w, uint32_t h, float* cw, float* ch) {
+    *cw = (float)(w + g_clear_margin);
+    *ch = (float)(h + g_clear_margin);
+    if (*cw > (float)t->tex.surface.width) *cw = (float)t->tex.surface.width;
+    if (*ch > (float)t->tex.surface.height) *ch = (float)t->tex.surface.height;
+}
+
+// Makes the margin around the top-left w x h of a scratch texture transparent; the caller's next pass
+// writes all of w x h itself. Clearing the inside too doubled the pixels drawn for every blur.
+static void clear_margin(Tex* t, const GX2Texture* any, uint32_t w, uint32_t h) {
     static const float mode[4] = { -1.0f, 0, 0, 0 };
     static const float zero[4] = { 0, 0, 0, 0 };
-    float cw = (float)(w + g_clear_margin), ch = (float)(h + g_clear_margin);
-    if (cw > (float)t->tex.surface.width) cw = (float)t->tex.surface.width;
-    if (ch > (float)t->tex.surface.height) ch = (float)t->tex.surface.height;
-    filter_pass(t, any, NULL, 0, 0, cw, ch, 0, 0, mode, zero, zero, zero);
+    float cw, ch;
+    margin_area(t, w, h, &cw, &ch);
+    if (cw > (float)w) filter_pass(t, any, NULL, 0, 0, cw - (float)w, ch, (float)w, 0, mode, zero, zero, zero);
+    if (ch > (float)h) filter_pass(t, any, NULL, 0, 0, (float)w, ch - (float)h, 0, (float)h, mode, zero, zero, zero);
+}
+
+// Texels (sx, sy, sw, sh) of `src` into the top-left of scratch `t`, with a transparent margin. When that is
+// the whole of `src` (every cached object), one pass does both: the sampler reads transparent outside it.
+static void copy_to_scratch(Tex* t, const Tex* src, uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh) {
+    static const float zero[4] = { 0, 0, 0, 0 };
+    float cw = (float)sw, ch = (float)sh;
+    if (!sx && !sy && sw == src->tex.surface.width && sh == src->tex.surface.height)
+        margin_area(t, sw, sh, &cw, &ch);
+    else
+        clear_margin(t, &src->tex, sw, sh);
+    filter_pass(t, &src->tex, NULL, (float)sx, (float)sy, cw, ch, 0, 0, zero, zero, zero, zero);
 }
 
 // Box blur passes over the top-left w x h of scratch a (the result ends up in a; b is the other buffer).
-static void blur_passes(Tex* a, Tex* b, uint32_t w, uint32_t h, float bx, float by, int passes) {
+// The first pass reads `from` when that isn't NULL (the same pixels, so a needn't be filled first).
+static void blur_passes(Tex* a, Tex* b, const Tex* from, uint32_t w, uint32_t h, float bx, float by, int passes) {
     static const float zero[4] = { 0, 0, 0, 0 };
     for (int p = 0; p < passes; p++) {
         for (int dir = 0; dir < 2; dir++) {
@@ -1637,8 +1672,10 @@ static void blur_passes(Tex* a, Tex* b, uint32_t w, uint32_t h, float bx, float 
             float params[4] = { 1.0f, taps, r - taps, 1.0f / (2.0f * r + 1.0f) };
             float step[4] = { dir ? 0.0f : 1.0f / (float)a->tex.surface.width, dir ? 1.0f / (float)a->tex.surface.height : 0.0f,
                               0, 0 };
-            clear_scratch(b, &a->tex, w, h);
-            filter_pass(b, &a->tex, NULL, 0, 0, (float)w, (float)h, 0, 0, params, step, zero, zero);
+            const GX2Texture* in = from ? &from->tex : &a->tex;
+            from = NULL;
+            clear_margin(b, in, w, h);
+            filter_pass(b, in, NULL, 0, 0, (float)w, (float)h, 0, 0, params, step, zero, zero);
             Tex tmp = *a;
             *a = *b;
             *b = tmp;
@@ -1841,8 +1878,7 @@ int gfx_filter(uint32_t kind, uint32_t src, uint32_t sx, uint32_t sy, uint32_t s
     if (kind == 3) {
         // Colour matrix: the source into scratch a (the destination may be the source), then one pass.
         // p: the 4 x 5 matrix by rows, the offsets in 0..255 like Flash's.
-        clear_scratch(a, &s->tex, sw, sh);
-        filter_pass(a, &s->tex, NULL, (float)sx, (float)sy, (float)sw, (float)sh, 0, 0, copy_params, zero, zero, zero);
+        copy_to_scratch(a, s, sx, sy, sw, sh);
         float params[4] = { 3.0f, 0, 0, 0 };
         g_pass_matrix = p;
         filter_pass(d, &a->tex, NULL, 0, 0, (float)sw, (float)sh, (float)dx, (float)dy, params, zero, zero, zero);
@@ -1851,14 +1887,12 @@ int gfx_filter(uint32_t kind, uint32_t src, uint32_t sx, uint32_t sy, uint32_t s
     }
     int passes = (int)p[2];
     if (passes < 1) passes = 1;
-    // The source into scratch a (and c for glows: the object itself, as the destination may be the source).
-    clear_scratch(a, &s->tex, sw, sh);
-    filter_pass(a, &s->tex, NULL, (float)sx, (float)sy, (float)sw, (float)sh, 0, 0, copy_params, zero, zero, zero);
-    if (c) {
-        clear_scratch(c, &s->tex, sw, sh);
-        filter_pass(c, &s->tex, NULL, (float)sx, (float)sy, (float)sw, (float)sh, 0, 0, copy_params, zero, zero, zero);
-    }
-    blur_passes(a, b, sw, sh, p[0], p[1], passes);
+    // Glows and bevels keep the object itself in c (the destination may be the source) and blur from there;
+    // a blur, or a glow with nothing to blur, needs it in a.
+    int from_c = c && (p[0] > 1.0f || p[1] > 1.0f);
+    if (c) copy_to_scratch(c, s, sx, sy, sw, sh);
+    if (!from_c) copy_to_scratch(a, s, sx, sy, sw, sh);
+    blur_passes(a, b, from_c ? c : NULL, sw, sh, p[0], p[1], passes);
     if (kind == 1) {
         filter_pass(d, &a->tex, NULL, 0, 0, (float)sw, (float)sh, (float)dx, (float)dy, copy_params, zero, zero, zero);
     } else if (kind == 4) {

@@ -157,6 +157,16 @@ static inline __attribute__((always_inline)) void rw_copy(void* d, const void* s
     "patched wasm memory copies to use integer words"
 }
 
+# With -fno-inline the range check of every memory.copy / memory.fill called a function for one addition (3% of an
+# AS1 game on the console's CPU).
+$text = [IO.File]::ReadAllText($impl)
+$from = 'static inline uint64_t checked_add_u64('
+if ($text.Contains($from)) {
+    $text = $text.Replace($from, 'static inline __attribute__((always_inline)) uint64_t checked_add_u64(')
+    [IO.File]::WriteAllText($impl, $text, (New-Object Text.UTF8Encoding $false))
+    "patched checked_add_u64 to inline"
+}
+
 # f32.nearest / f64.nearest called libm's nearbyint (a tenth of the console's time in Digger). Adding and
 # taking away 2^23 (2^52) rounds to nearest-even in the default rounding mode, with no call.
 $text = [IO.File]::ReadAllText($impl)

@@ -199,10 +199,14 @@ static void present(void) {
 
 // WHBProcIsRunning, and once it says no (HOME / power), the GPU is off limits (gfx_gx2_gpu_lost).
 static int running(void) {
-    if (WHBProcIsRunning()) return 1;
+    static int gone; // (ProcUI is shut down once it has said no: don't ask it again)
+    if (!gone && WHBProcIsRunning()) return 1;
+    gone = 1;
     gfx_gx2_gpu_lost();
     return 0;
 }
+
+static volatile int g_quitting; // the app is closing: the background threads end
 
 // "pc ... lr ... calls: a b c" from a context's registers and its stack back chain.
 static void describe_context(const OSContext* c, char* out, size_t n) {
@@ -251,8 +255,11 @@ static int watchdog_main(int argc, const char** argv) {
     uint32_t last = g_heartbeat;
     int still = 0, reports = 0;
     plat_log(2, "watchdog: running");
-    for (;;) {
-        OSSleepTicks(OSMillisecondsToTicks(1000));
+    while (!g_quitting) {
+        OSSleepTicks(OSMillisecondsToTicks(100));
+        static int tenths;
+        if (++tenths < 10) continue;
+        tenths = 0;
         uint32_t now = g_heartbeat;
         if (now != last) {
             last = now;
@@ -368,13 +375,21 @@ static void spots_log(const char* title, Spot* table) {
     memset(table, 0, sizeof(Spot) * SPOT_SLOTS);
 }
 
+static int g_spot_alarm_set;
+
+// A periodic alarm left set when the app closes keeps calling into it.
+static void spots_stop(void) {
+    g_spots_on = 0;
+    if (g_spot_alarm_set) OSCancelAlarm(&g_spot_alarm);
+    g_spot_alarm_set = 0;
+}
+
 // Called every 5 s: logs what was sampled, and samples the next stretch if this one was slow.
 static void spots_window(int slow) {
-    static int started;
-    if (!started) { // (from the game's thread: an alarm runs on the core that set it)
+    if (!g_spot_alarm_set) { // (from the game's thread: an alarm runs on the core that set it)
         OSCreateAlarm(&g_spot_alarm);
         OSSetPeriodicAlarm(&g_spot_alarm, OSGetTime() + OSMillisecondsToTicks(5), OSMillisecondsToTicks(5), on_spot_alarm);
-        started = 1;
+        g_spot_alarm_set = 1;
     }
     if (g_spots_on) {
         g_spots_on = 0;
@@ -388,7 +403,7 @@ static void spots_window(int slow) {
 static void prof_start(void) {
     static OSThread thread __attribute__((aligned(16)));
     static uint8_t stack[16 * 1024] __attribute__((aligned(16)));
-    static int started;
+    static int started; // (test scripts only: left running, a HOME exit isn't part of a scripted run)
     if (!g_prof) g_prof = (uint32_t(*)[PROF_DEPTH])malloc(PROF_MAX * sizeof(*g_prof));
     if (!g_prof) return;
     if (!started && OSCreateThread(&thread, prof_main, 0, NULL, stack + sizeof(stack), sizeof(stack), 5,
@@ -413,19 +428,34 @@ static void prof_stop(void) {
     fclose(f);
 }
 
+static OSThread g_watchdog __attribute__((aligned(16)));
+static int g_watchdog_set;
+
 static void start_diagnostics(void) {
     g_main_thread = OSGetCurrentThread();
     OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, on_dsi);
     OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ISI, on_isi);
     OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_PROGRAM, on_program);
     OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ALIGNMENT, on_alignment);
-    static OSThread thread __attribute__((aligned(16)));
     static uint8_t stack[64 * 1024] __attribute__((aligned(16)));
-    if (OSCreateThread(&thread, watchdog_main, 0, NULL, stack + sizeof(stack), sizeof(stack), 10,
-                       OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_DETACHED)) {
-        OSSetThreadName(&thread, "Flashplayer Emu watchdog");
-        OSResumeThread(&thread);
+    if (OSCreateThread(&g_watchdog, watchdog_main, 0, NULL, stack + sizeof(stack), sizeof(stack), 10,
+                       OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
+        OSSetThreadName(&g_watchdog, "Flashplayer Emu watchdog");
+        OSResumeThread(&g_watchdog);
+        g_watchdog_set = 1;
     }
+}
+
+// Everything that runs on its own ends before the app does: a thread or alarm left behind kept the HOME menu
+// loading for ever.
+static void stop_background(void) {
+    spots_stop();
+    g_prof_on = 0;
+    g_quitting = 1;
+    if (g_watchdog_set) OSJoinThread(&g_watchdog, NULL);
+    g_watchdog_set = 0;
+    gfx_h264_stop();
+    gfx_gx2_stop_compiler();
 }
 
 static void logf_(const char* fmt, ...) {
@@ -2102,6 +2132,9 @@ static int run_game(const char* path, uint8_t* canvas) {
         SDL_CloseAudioDevice(g_audio);
         g_audio = 0;
     }
+    // Closing the app (HOME / power): freeing the game piece by piece only kept the HOME menu waiting, and the
+    // system takes all its memory back anyway.
+    if (!running()) return 0;
     rw_core_reset(); // stop the game and free everything it used
     if (leave) logf_("back to the menu");
     return leave && !quit && running();
@@ -2165,7 +2198,10 @@ static void app_main(void) {
     free(canvas);
     logf_("exiting");
     gfx_gx2_set_overlay(NULL);
+    stop_background();
+    SDL_Quit(); // the audio system too (a console kept "returning to HOME" with it still up in another port)
     kbd_shutdown();
+    logf_("closed");
     log_close();
     WHBGfxShutdown();
     WHBProcShutdown();
